@@ -1,0 +1,20 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.sus.melodytweaks'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'dev.sus.melodytweaks'
+        minSdk 27
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+    }
+}
+
+dependencies {
+    compileOnly files('libs/XposedBridge.jar')
+}
