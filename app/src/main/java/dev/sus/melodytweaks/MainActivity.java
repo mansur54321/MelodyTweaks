@@ -64,21 +64,21 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Настройки применяются после перезапуска приложения наушников. Для замены .bin нужен root через su.");
+        subtitle.setText("Настройки применяются после перезапуска приложения наушников. Для установки звукового набора нужен root через su.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(SUBTEXT);
         subtitle.setPadding(0, dp(8), 0, dp(16));
         root.addView(subtitle);
 
         root.addView(sectionTitle("Функции"));
-        root.addView(card(checkBox("Подмена SHA темы .bin", Prefs.KEY_DRESS_SHA), MUTED_MAUVE));
+        root.addView(card(checkBox("Замена звукового набора", Prefs.KEY_DRESS_SHA), MUTED_MAUVE));
         root.addView(card(checkBox("Память заряда и виджет", Prefs.KEY_BATTERY_MEMORY), MUTED_BLUE));
         root.addView(card(checkBox("Геопозиция / Find Device", Prefs.KEY_FIND_DEVICE), MUTED_GREEN));
 
         root.addView(sectionTitle("Тема"));
 
         Button pick = new Button(this);
-        pick.setText("Выбрать и установить .bin тему");
+        pick.setText("Выбрать и установить .bin набор");
         styleButton(pick, SURFACE, TEXT);
         pick.setOnClickListener(v -> openBinPicker());
         root.addView(pick);
