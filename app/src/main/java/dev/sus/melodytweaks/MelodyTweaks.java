@@ -1,6 +1,7 @@
 package dev.sus.melodytweaks;
 
 import android.app.Application;
+import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -84,6 +86,7 @@ public final class MelodyTweaks implements IXposedHookLoadPackage {
         log("installing hooks from " + source + " with " + classLoader);
         if (enabled(Prefs.KEY_DRESS_SHA)) {
             hookDressSha(classLoader);
+            hookToneTransferLogging(classLoader);
         }
         if (enabled(Prefs.KEY_BATTERY_MEMORY)) {
             hookBatteryStore(classLoader);
@@ -143,6 +146,238 @@ public final class MelodyTweaks implements IXposedHookLoadPackage {
             log("hooked dress SHA check");
         } catch (Throwable t) {
             log("failed to hook dress SHA", t);
+        }
+    }
+
+    private static void hookToneTransferLogging(ClassLoader classLoader) {
+        hookToneIntentStart(classLoader);
+        hookHeadsetStartUpgrade(classLoader);
+        hookToneVerifyCommand(classLoader);
+        hookUpgradePackets(classLoader);
+        hookTlvFrames(classLoader);
+        hookToneTransport(classLoader);
+    }
+
+    private static void hookToneIntentStart(ClassLoader classLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "p2.e",
+                    classLoader,
+                    "w",
+                    XposedHelpers.findClass("com.oplus.melody.MelodyApplication", classLoader),
+                    int.class,
+                    int.class,
+                    String.class,
+                    String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int upgradeType = (Integer) param.args[1];
+                            int deviceType = (Integer) param.args[2];
+                            String address = (String) param.args[3];
+                            String path = (String) param.args[4];
+                            if (deviceType == 4 || (path != null && path.endsWith(".bin"))) {
+                                log("tone transfer intent type=" + upgradeType + " device=" + deviceType
+                                        + " addr=" + safeAddress(address) + " file=" + path);
+                            }
+                        }
+                    });
+            log("hooked tone transfer intent");
+        } catch (Throwable t) {
+            log("failed to hook tone transfer intent", t);
+        }
+    }
+
+    private static void hookHeadsetStartUpgrade(ClassLoader classLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "com.oplus.melody.btsdk.multidevice.HeadsetCoreService",
+                    classLoader,
+                    "m",
+                    int.class,
+                    int.class,
+                    String.class,
+                    String.class,
+                    XposedHelpers.findClass("D5.b", classLoader),
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int upgradeType = (Integer) param.args[0];
+                            int deviceType = (Integer) param.args[1];
+                            String address = (String) param.args[2];
+                            String path = (String) param.args[3];
+                            if (deviceType == 4 || (path != null && path.endsWith(".bin"))) {
+                                log("headset start upgrade type=" + upgradeType + " device=" + deviceType
+                                        + " addr=" + safeAddress(address) + " file=" + path);
+                            }
+                        }
+                    });
+            log("hooked headset start upgrade");
+        } catch (Throwable t) {
+            log("failed to hook headset start upgrade", t);
+        }
+    }
+
+    private static void hookToneVerifyCommand(ClassLoader classLoader) {
+        try {
+            XposedBridge.hookAllConstructors(
+                    XposedHelpers.findClass("com.oplus.melody.btsdk.api.data.ToneFileVertifyInformation", classLoader),
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Object info = param.thisObject;
+                            log("tone verify info id=" + intMethod(info, "getId")
+                                    + " size=" + intMethod(info, "getSize")
+                                    + " crc32=0x" + Integer.toHexString(intMethod(info, "getCRC32"))
+                                    + " name=" + stringMethod(info, "getName"));
+                        }
+                    });
+            log("hooked tone verify command");
+        } catch (Throwable t) {
+            log("failed to hook tone verify command", t);
+        }
+    }
+
+    private static void hookUpgradePackets(ClassLoader classLoader) {
+        try {
+            XposedBridge.hookAllMethods(
+                    XposedHelpers.findClass("K5.d", classLoader),
+                    "l",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int cmd = (Integer) param.args[1];
+                            byte[] data = (byte[]) param.args[2];
+                            if (cmd >= 768 && cmd <= 778) {
+                                log("upgrade packet cmd=0x" + Integer.toHexString(cmd)
+                                        + " len=" + (data != null ? data.length : 0)
+                                        + " head=" + hexPrefix(data, 24));
+                            }
+                        }
+                    });
+            log("hooked upgrade packets");
+        } catch (Throwable t) {
+            log("failed to hook upgrade packets", t);
+        }
+    }
+
+    private static void hookTlvFrames(ClassLoader classLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "Y5.b",
+                    classLoader,
+                    "c",
+                    XposedHelpers.findClass("I5.a", classLoader),
+                    byte[].class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            Object packet = param.args[0];
+                            byte[] frame = (byte[]) param.args[1];
+                            int key = packet != null ? intMethod(packet, "a") : 0;
+                            int cmd = key & 0x7fff;
+                            if (cmd >= 768 && cmd <= 778) {
+                                log("tlv frame key=0x" + Integer.toHexString(key)
+                                        + " cmd=0x" + Integer.toHexString(cmd)
+                                        + " len=" + (frame != null ? frame.length : 0)
+                                        + " head=" + hexPrefix(frame, 24));
+                            }
+                        }
+                    });
+            log("hooked TLV frames");
+        } catch (Throwable t) {
+            log("failed to hook TLV frames", t);
+        }
+    }
+
+    private static void hookToneTransport(ClassLoader classLoader) {
+        hookBrClientUuid(classLoader);
+        hookRfcommSocketCreate();
+        hookBrClientSend(classLoader);
+        hookBrQueueWrite(classLoader);
+    }
+
+    private static void hookBrClientUuid(ClassLoader classLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "S5.b",
+                    classLoader,
+                    "n",
+                    UUID.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            log("br client command uuid=" + param.args[0]);
+                        }
+                    });
+            log("hooked BR client UUID");
+        } catch (Throwable t) {
+            log("failed to hook BR client UUID", t);
+        }
+    }
+
+    private static void hookRfcommSocketCreate() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    BluetoothDevice.class,
+                    "createRfcommSocketToServiceRecord",
+                    UUID.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            BluetoothDevice device = (BluetoothDevice) param.thisObject;
+                            log("rfcomm socket create addr=" + safeAddress(device != null ? device.getAddress() : null)
+                                    + " uuid=" + param.args[0]);
+                        }
+                    });
+            log("hooked RFCOMM socket create");
+        } catch (Throwable t) {
+            log("failed to hook RFCOMM socket create", t);
+        }
+    }
+
+    private static void hookBrClientSend(ClassLoader classLoader) {
+        try {
+            XposedBridge.hookAllMethods(
+                    XposedHelpers.findClass("S5.b", classLoader),
+                    "k",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            byte[] data = param.args.length > 0 && param.args[0] instanceof byte[]
+                                    ? (byte[]) param.args[0] : null;
+                            if (isToneFrame(data)) {
+                                log("br client send len=" + data.length + " head=" + hexPrefix(data, 24));
+                            }
+                        }
+                    });
+            log("hooked BR client send");
+        } catch (Throwable t) {
+            log("failed to hook BR client send", t);
+        }
+    }
+
+    private static void hookBrQueueWrite(ClassLoader classLoader) {
+        try {
+            XposedBridge.hookAllMethods(
+                    XposedHelpers.findClass("T5.a", classLoader),
+                    "b",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            byte[] data = param.args.length > 1 && param.args[1] instanceof byte[]
+                                    ? (byte[]) param.args[1] : null;
+                            if (isToneFrame(data)) {
+                                long token = param.args.length > 2 && param.args[2] instanceof Long
+                                        ? (Long) param.args[2] : 0L;
+                                log("br queue write token=" + token + " len=" + data.length
+                                        + " head=" + hexPrefix(data, 24));
+                            }
+                        }
+                    });
+            log("hooked BR queue write");
+        } catch (Throwable t) {
+            log("failed to hook BR queue write", t);
         }
     }
 
@@ -1179,6 +1414,42 @@ public final class MelodyTweaks implements IXposedHookLoadPackage {
             return "?";
         }
         return "***" + address.substring(address.length() - 5);
+    }
+
+    private static String hexPrefix(byte[] data, int maxBytes) {
+        if (data == null || data.length == 0) {
+            return "";
+        }
+
+        int count = Math.min(data.length, maxBytes);
+        StringBuilder builder = new StringBuilder(count * 2);
+        for (int i = 0; i < count; i++) {
+            int value = data[i] & 0xff;
+            if (value < 16) {
+                builder.append('0');
+            }
+            builder.append(Integer.toHexString(value));
+        }
+        if (data.length > count) {
+            builder.append("...");
+        }
+        return builder.toString();
+    }
+
+    private static boolean isToneFrame(byte[] data) {
+        if (data == null || data.length < 9 || (data[0] & 0xff) != 0xaa) {
+            return false;
+        }
+
+        int lenSize = ((data[1] & 0x80) != 0) ? 2 : 1;
+        int control = data[1 + lenSize] & 0x03;
+        int payloadOffset = 1 + lenSize + 2 + (control != 0 ? 1 : 0);
+        if (data.length < payloadOffset + 2) {
+            return false;
+        }
+
+        int cmd = (data[payloadOffset] & 0xff) | ((data[payloadOffset + 1] & 0xff) << 8);
+        return cmd >= 0x300 && cmd <= 0x30a;
     }
 
     private static void log(String message) {

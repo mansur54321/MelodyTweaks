@@ -1,12 +1,14 @@
 # Melody Tweaks
 
-LSPosed-модуль для `com.oplus.melody`, который добавляет удобные твики для OnePlus/OPlus наушников.
+Приложение для OnePlus/OPlus наушников: умеет устанавливать `.bin` звуковые наборы напрямую в наушники без root, а также содержит LSPosed-твики для `com.oplus.melody`.
 
 <img src="screenshot.png" alt="Скриншот Melody Tweaks" width="320" />
 
 ## Возможности
 
-- Замена звукового набора Melody через кастомный `.bin` файл.
+- Установка `.bin` звукового набора напрямую в наушники без root.
+- Выбор спаренных Bluetooth-наушников и отправка набора по RFCOMM.
+- Замена звукового набора Melody через кастомный `.bin` файл с root.
 - Обход проверки оригинальности звукового набора.
 - Память последнего заряда наушников и кейса.
 - Исправление отображения заряда в карточках и виджете.
@@ -16,17 +18,47 @@ LSPosed-модуль для `com.oplus.melody`, который добавляе�
 
 ## Требования
 
+Для установки звукового набора без root:
+
+- Спаренные с телефоном `OnePlus Buds 4`.
+- Разрешение Bluetooth для приложения.
+- `.bin` набор, совместимый с `OnePlus Buds 4`.
+
+Для LSPosed-твиков Melody:
+
 - Root.
 - LSPosed или совместимая Xposed-среда.
 - Приложение `com.oplus.melody`.
 
+## Поддержка
+
+No-root метод установки и приложенные example packs проверены только на `OnePlus Buds 4`.
+
+На других моделях OnePlus/OPlus наушников протокол, UUID, channel, `deviceType`, id набора или формат `.bin` могут отличаться. Используйте на других моделях только на свой риск.
+
 ## Использование
 
 1. Установить APK из Releases.
-2. Включить модуль в LSPosed для `com.oplus.melody`.
-3. Перезапустить Melody.
-4. Открыть Melody Tweaks и включить нужные функции.
-5. Для замены звуков выбрать готовый `.bin` файл и установить его.
+2. Открыть Melody Tweaks.
+3. Разрешить Bluetooth.
+4. Нажать `Выбрать .bin и установить в наушники`.
+5. Выбрать `.bin` файл.
+6. Выбрать `OnePlus Buds 4` из списка спаренных устройств.
+7. Дождаться сообщения `Успешно установлено без root`.
+
+Для LSPosed-функций дополнительно включите модуль в LSPosed для `com.oplus.melody` и перезапустите Melody.
+
+## Готовые наборы
+
+В репозитории есть два проверенных example packs для `OnePlus Buds 4`:
+
+- `examples/oneplus-buds4-fnaf.bin` — FNAF-набор.
+- `examples/oneplus-buds4-airpods-rkos.bin` — набор из звуков AirPods/rkOS.
+
+SHA-256:
+
+- `oneplus-buds4-fnaf.bin`: `ce0fab108db6350f80e4e3e52b6fcd6b9888647341beab2470ff35e8b6c81745`
+- `oneplus-buds4-airpods-rkos.bin`: `70da0bd9bba51430e1951cd61dea3936e65bf29def8ed338644f916b7482ba7e`
 
 ## Как сделать свой звуковой набор
 
@@ -71,7 +103,7 @@ python3 tools/oneplus_buds_bin_tool.py pack unpacked custom.bin
 
 Скрипт пересчитает таблицу offset/length и `PROMPT_CRC`.
 
-Готовый `custom.bin` можно установить через Melody Tweaks кнопкой `Выбрать и установить .bin набор`.
+Готовый `custom.bin` можно установить через Melody Tweaks кнопкой `Выбрать .bin и установить в наушники`.
 
 ## Автор
 
