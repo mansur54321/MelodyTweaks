@@ -1,21 +1,33 @@
 # Melody Tweaks
 
-LSPosed module for OPlus/OnePlus Melody that adds practical tweaks for supported earbuds.
+LSPosed-модуль для `com.oplus.melody`, который добавляет удобные твики для OnePlus/OPlus наушников.
 
-## Features
+![Скриншот приложения](screenshot.png)
 
-- Replace Melody model-dress `.bin` themes from the app UI.
-- Spoof the theme SHA check for custom `.bin` files.
-- Keep last known earbuds battery values visible in Melody widgets/cards.
-- Enable hidden Find Device UI and persist last known earbuds location.
-- Toggle each feature from the companion app.
+## Возможности
 
-## Requirements
+- Подмена `.bin` темы Melody прямо из приложения.
+- Обход проверки SHA для кастомных `.bin` файлов.
+- Память последнего заряда наушников и кейса.
+- Исправление отображения заряда в карточках и виджете.
+- Включение скрытого Find Device.
+- Сохранение и открытие последней геопозиции наушников.
+- Переключатели для включения/выключения основных функций.
 
-- Rooted Android device.
-- LSPosed or compatible Xposed environment.
-- Target app: `com.oplus.melody`.
+## Требования
 
-## Author
+- Root.
+- LSPosed или совместимая Xposed-среда.
+- Приложение `com.oplus.melody`.
 
-Created by [mansur54321](https://github.com/mansur54321).
+## Использование
+
+1. Установить APK из Releases.
+2. Включить модуль в LSPosed для `com.oplus.melody`.
+3. Перезапустить Melody.
+4. Открыть Melody Tweaks и включить нужные функции.
+5. Для подмены темы выбрать `.bin` файл и нажать установку.
+
+## Автор
+
+Автор: [mansur54321](https://github.com/mansur54321)
