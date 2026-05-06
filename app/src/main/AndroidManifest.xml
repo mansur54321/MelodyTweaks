@@ -9,6 +9,8 @@
         android:allowBackup="false"
         android:extractNativeLibs="false"
         android:hasCode="true"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher"
         android:label="Melody Tweaks"
         android:theme="@style/AppTheme">
         <activity
