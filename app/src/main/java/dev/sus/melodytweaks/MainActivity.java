@@ -5,716 +5,543 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothSocket;
+import android.bluetooth.BluetoothManager;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
-import android.widget.Toast;
-
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.lang.reflect.Method;
-import java.security.SecureRandom;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
-import java.util.UUID;
-import java.util.zip.CRC32;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int PICK_BIN = 100;
-    private static final int PICK_DIRECT_BIN = 101;
-    private static final int REQUEST_BLUETOOTH = 200;
-    private static final String AUTHOR_GITHUB = "https://github.com/mansur54321";
-    private static final UUID TONE_UUID = UUID.fromString("0000079a-d102-11e1-9b23-00025b00a5a5");
-    private static final int[] CHANNELS = {15, 29, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30};
-    private static final int CHUNK_SIZE = 4560;
-    private static final int BLOCK_SIZE = 36480;
-    private static final int FRAME_SIZE = 660;
-    private static final int CMD_SYNC = 0x300;
-    private static final int CMD_START = 0x301;
-    private static final int CMD_DATA = 0x302;
-    private static final int CMD_BLOCK_VERIFY = 0x303;
-    private static final int CMD_VALIDATION_DONE = 0x304;
-    private static final int CMD_COMMIT = 0x306;
-    private static final int CMD_SET_TONE = 1047;
-
-    private static final int BASE = Color.rgb(30, 30, 46);
-    private static final int SURFACE = Color.rgb(49, 50, 68);
-    private static final int SURFACE_SOFT = Color.rgb(40, 41, 54);
-    private static final int BORDER = Color.rgb(69, 71, 90);
-    private static final int TEXT = Color.rgb(205, 214, 244);
-    private static final int SUBTEXT = Color.rgb(166, 173, 200);
-    private static final int MUTED_MAUVE = Color.rgb(180, 142, 220);
-    private static final int MUTED_BLUE = Color.rgb(116, 151, 205);
-    private static final int MUTED_GREEN = Color.rgb(134, 181, 130);
-
-    private SharedPreferences preferences;
+    private static final int BLUETOOTH_PERMISSION = 200;
+    private static final int NOTIFICATION_PERMISSION = 201;
+    private static final String REPO = "https://github.com/mansur54321/MelodyTweaks";
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final List<View> idleControls = new ArrayList<>();
+    private SharedPreferences prefs;
+    private Ui ui;
+    private LinearLayout body;
+    private TextView fileInfo;
+    private TextView deviceInfo;
     private TextView status;
+    private ProgressBar progress;
+    private Button install;
+    private Button cancel;
+    private boolean working;
+    private boolean binding;
+    private int tab;
+    private ToneContainer tone;
+    private TransferProfile profile;
+    private String address;
+    private String deviceName;
+    private String message = "Выберите набор и спаренные наушники";
+    private TransferService service;
+    private final TransferService.Listener transferListener = state -> {
+        message = state.message;
+        refresh();
+    };
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            service = ((TransferService.LocalBinder) binder).service();
+            service.listen(transferListener);
+        }
+        @Override public void onServiceDisconnected(ComponentName name) { service = null; refresh(); }
+    };
 
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        preferences = getSharedPreferences(Prefs.NAME, MODE_PRIVATE);
-        ensureDefaults();
-        setContentView(createContent());
-        requestBluetoothPermissionIfNeeded();
-    }
-
-    private View createContent() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BASE);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(22), dp(24), dp(22), dp(24));
-        scroll.addView(root);
-
-        TextView title = new TextView(this);
-        title.setText("Melody Tweaks");
-        title.setTextSize(28);
-        title.setTextColor(TEXT);
-        title.setGravity(Gravity.START);
-        root.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Можно установить .bin набор напрямую в OnePlus Buds 4 без root. LSPosed-функции ниже работают после перезапуска Melody.");
-        subtitle.setTextSize(14);
-        subtitle.setTextColor(SUBTEXT);
-        subtitle.setPadding(0, dp(8), 0, dp(16));
-        root.addView(subtitle);
-
-        root.addView(sectionTitle("Без root"));
-        Button direct = new Button(this);
-        direct.setText("Выбрать .bin и установить в наушники");
-        styleButton(direct, SURFACE, TEXT);
-        direct.setOnClickListener(v -> openDirectBinPicker());
-        root.addView(direct);
-
-        root.addView(sectionTitle("Функции LSPosed"));
-        root.addView(card(checkBox("Замена звукового набора", Prefs.KEY_DRESS_SHA), MUTED_MAUVE));
-        root.addView(card(checkBox("Память заряда и виджет", Prefs.KEY_BATTERY_MEMORY), MUTED_BLUE));
-        root.addView(card(checkBox("Геопозиция / Find Device", Prefs.KEY_FIND_DEVICE), MUTED_GREEN));
-
-        root.addView(sectionTitle("Root-установка в Melody"));
-        Button pick = new Button(this);
-        pick.setText("Выбрать и установить .bin в Melody");
-        styleButton(pick, SURFACE_SOFT, TEXT);
-        pick.setOnClickListener(v -> openBinPicker());
-        root.addView(pick);
-
-        Button restart = new Button(this);
-        restart.setText("Перезапустить Melody");
-        styleButton(restart, SURFACE_SOFT, TEXT);
-        restart.setOnClickListener(v -> runSu("am force-stop com.oplus.melody && am start -n com.oplus.melody/.ui.component.detail.DetailMainActivity"));
-        root.addView(restart);
-
-        status = new TextView(this);
-        status.setText("Готово");
-        status.setTextSize(13);
-        status.setTextColor(MUTED_GREEN);
-        status.setPadding(dp(14), dp(12), dp(14), dp(12));
-        root.addView(card(status, BORDER));
-
-        TextView author = new TextView(this);
-        author.setText("Автор: mansur54321\nGitHub: " + AUTHOR_GITHUB);
-        author.setTextSize(13);
-        author.setTextColor(SUBTEXT);
-        author.setGravity(Gravity.CENTER);
-        author.setPadding(0, dp(12), 0, 0);
-        author.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AUTHOR_GITHUB))));
-        root.addView(author);
-        return scroll;
-    }
-
-    private CheckBox checkBox(String text, String key) {
-        CheckBox box = new CheckBox(this);
-        box.setText(text);
-        box.setTextSize(16);
-        box.setTextColor(TEXT);
-        box.setButtonTintList(android.content.res.ColorStateList.valueOf(MUTED_MAUVE));
-        box.setChecked(preferences.getBoolean(key, true));
-        box.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            preferences.edit().putBoolean(key, isChecked).commit();
-            syncSettingsToSystem();
-            status("Сохранено: " + text + " = " + (isChecked ? "вкл" : "выкл"));
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE);
+        ui = new Ui(this);
+        profile = loadProfile();
+        address = prefs.getString("address", null);
+        deviceName = prefs.getString("device_name", "Наушники не выбраны");
+        tab = saved == null ? 0 : saved.getInt("tab", 0);
+        createContent();
+        File selected = new File(getFilesDir(), TransferService.TONE_FILE);
+        if (selected.isFile()) background("Проверка сохранённого набора", () -> {
+            ToneContainer loaded = ToneContainer.read(selected);
+            post(() -> { tone = loaded; showMessage("Сохранённый набор проверен"); });
         });
-        return box;
     }
 
-    private View card(View child, int accent) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(10), dp(14), dp(10));
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(SURFACE);
-        background.setCornerRadius(dp(14));
-        background.setStroke(dp(1), blend(accent, BORDER));
-        card.setBackground(background);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, 0, 0, dp(12));
-        card.setLayoutParams(params);
-        card.addView(child);
-        return card;
+    @Override protected void onStart() {
+        super.onStart();
+        binding = bindService(new Intent(this, TransferService.class), connection, Context.BIND_AUTO_CREATE);
     }
 
-    private TextView sectionTitle(String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(12);
-        view.setTextColor(SUBTEXT);
-        view.setGravity(Gravity.START);
-        view.setLetterSpacing(0.08f);
-        view.setPadding(dp(2), dp(4), 0, dp(8));
-        return view;
+    @Override protected void onStop() {
+        if (service != null) service.unlisten(transferListener);
+        if (binding) { unbindService(connection); binding = false; }
+        service = null;
+        super.onStop();
     }
 
-    private void styleButton(Button button, int backgroundColor, int textColor) {
-        button.setTextColor(textColor);
-        button.setTextSize(15);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(backgroundColor);
-        background.setCornerRadius(dp(14));
-        background.setStroke(dp(1), BORDER);
-        button.setBackground(background);
-        button.setAllCaps(false);
-        button.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(0, 0, 0, dp(12));
-        button.setLayoutParams(params);
-    }
+    @Override protected void onDestroy() { io.shutdownNow(); super.onDestroy(); }
+    @Override protected void onSaveInstanceState(Bundle out) { out.putInt("tab", tab); super.onSaveInstanceState(out); }
 
-    private static int blend(int first, int second) {
-        return Color.rgb((Color.red(first) + Color.red(second)) / 2, (Color.green(first) + Color.green(second)) / 2, (Color.blue(first) + Color.blue(second)) / 2);
-    }
-
-    private void openBinPicker() {
-        openBinPicker(PICK_BIN);
-    }
-
-    private void openDirectBinPicker() {
-        if (!hasBluetoothPermission()) {
-            requestBluetoothPermissionIfNeeded();
-            status("Разреши Bluetooth и повтори");
-            return;
+    private void createContent() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Ui.BASE);
+        scroll.setFillViewport(true);
+        LinearLayout page = ui.column();
+        page.setPadding(ui.dp(24), ui.dp(20), ui.dp(24), ui.dp(24));
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_launcher);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(mark, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        LinearLayout heading = ui.column();
+        heading.setPadding(ui.dp(12), 0, 0, 0);
+        heading.addView(ui.title("Melody Tweaks", 23));
+        heading.addView(ui.caption("v" + BuildConfig.VERSION_NAME));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(header);
+        page.addView(ui.gap(24));
+        LinearLayout navigation = new LinearLayout(this);
+        boolean stackNavigation = getResources().getConfiguration().screenWidthDp < 360
+                || getResources().getConfiguration().fontScale > 1.3f;
+        navigation.setOrientation(stackNavigation ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        String[] labels = {"Звуки", "Melody", "Помощь"};
+        for (int i = 0; i < labels.length; i++) {
+            final int selected = i;
+            Button button = ui.button(labels[i], tab == i, v -> { tab = selected; render(); });
+            LinearLayout.LayoutParams params = stackNavigation ? new LinearLayout.LayoutParams(-1, -2)
+                    : new LinearLayout.LayoutParams(0, -2, 1);
+            if (i != 2) {
+                if (stackNavigation) params.bottomMargin = ui.dp(8);
+                else params.setMarginEnd(ui.dp(8));
+            }
+            navigation.addView(button, params);
         }
-        openBinPicker(PICK_DIRECT_BIN);
+        page.addView(navigation);
+        page.addView(ui.gap(24));
+        body = ui.column();
+        page.addView(body);
+        page.addView(ui.gap(28));
+        Button author = ui.button("mansur54321 · GitHub", false,
+                v -> openUrl("https://github.com/mansur54321"));
+        page.addView(author);
+        FrameLayout centered = new FrameLayout(this);
+        centered.addView(page, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        centered.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = Math.min(right - left, ui.dp(720));
+            if (width > 0 && page.getLayoutParams().width != width) {
+                page.getLayoutParams().width = width;
+                page.requestLayout();
+            }
+        });
+        scroll.addView(centered);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            } else view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        setContentView(scroll);
+        renderBody();
     }
 
-    private void openBinPicker(int requestCode) {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        startActivityForResult(intent, requestCode);
+    private void render() { createContent(); }
+
+    private void renderBody() {
+        body.removeAllViews();
+        idleControls.clear();
+        fileInfo = null; deviceInfo = null; install = null; progress = null; cancel = null;
+        if (tab == 0) sounds();
+        else if (tab == 1) melody();
+        else help();
+        body.addView(ui.gap(20));
+        status = ui.caption(message);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setTextIsSelectable(true);
+        body.addView(status);
+        refresh();
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode != PICK_BIN && requestCode != PICK_DIRECT_BIN) || resultCode != RESULT_OK || data == null || data.getData() == null) {
-            return;
-        }
+    private void sounds() {
+        body.addView(ui.title("Свои звуки.\nВ ваших наушниках.", 30));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption("Установите tone-набор напрямую по Bluetooth. Root для этого не нужен."));
+        body.addView(ui.gap(24));
+        LinearLayout file = ui.panel();
+        file.addView(ui.title("Звуковой набор", 18));
+        file.addView(ui.gap(10));
+        fileInfo = ui.caption("");
+        fileInfo.setTextIsSelectable(true);
+        file.addView(fileInfo);
+        file.addView(ui.gap(16));
+        file.addView(idle(ui.button("Выбрать .bin", false, v -> pickBin())));
+        body.addView(file);
+        body.addView(ui.gap(20));
+        body.addView(ui.title("Наушники", 18));
+        deviceInfo = ui.caption(deviceName);
+        body.addView(deviceInfo);
+        body.addView(ui.gap(10));
+        body.addView(idle(ui.button("Выбрать устройство", false, v -> chooseDevice())));
+        body.addView(ui.gap(16));
+        body.addView(idle(ui.button("Профиль: " + profile.name(), false, v -> chooseProfile())));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption(profile.experimental
+                ? "Экспериментальный режим. Нужны параметры tone-сервиса и набор именно для вашей модели."
+                : "На OnePlus Buds 4 проверен протокол v1.1.0. Новая реализация v1.2.0 проверена на emulator и mock transport."));
+        body.addView(ui.gap(24));
+        install = ui.button("Установить в наушники", true, v -> confirmInstall());
+        body.addView(install);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        body.addView(ui.gap(12));
+        body.addView(progress, new LinearLayout.LayoutParams(-1, ui.dp(8)));
+        cancel = ui.button("Отменить передачу", false, v -> {
+            if (service != null) service.cancel();
+        });
+        body.addView(ui.gap(12));
+        body.addView(cancel);
+        body.addView(ui.gap(16));
+        body.addView(ui.button("Скачать готовые наборы", false, v -> openUrl(REPO + "/releases/latest")));
+    }
 
+    private void melody() {
+        body.addView(ui.title("Твики для Melody", 28));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption("Нужны root и LSPosed со scope com.oplus.melody. Настройки применяются кнопкой ниже, без запроса su при запуске приложения."));
+        body.addView(ui.gap(20));
+        toggle("Замена звукового набора", "Обход проверки оригинальности скачанной темы.", Prefs.KEY_DRESS_SHA, true);
+        toggle("Память заряда и виджет", "Сохранение последнего известного заряда, не измерение в реальном времени.", Prefs.KEY_BATTERY_MEMORY, true);
+        toggle("Find Device (экспериментально)", "Последняя сохранённая точка. Не GPS-трекер, точка может отсутствовать.", Prefs.KEY_FIND_DEVICE, false);
+        toggle("Диагностические логи", "Длина и начало protocol-пакетов. По умолчанию выключено.", Prefs.KEY_DEBUG_LOG, false);
+        body.addView(ui.gap(12));
+        body.addView(idle(ui.button("Применить настройки через root", true,
+                v -> background("Применение настроек", () -> {
+                    RootOperations.applySettings(this, prefs);
+                    post(() -> showMessage("Настройки записаны. Перезапустите Melody"));
+                }))));
+        body.addView(ui.gap(12));
+        body.addView(idle(ui.button("Перезапустить Melody", false,
+                v -> background("Перезапуск Melody", () -> {
+                    RootOperations.restartMelody(); post(() -> showMessage("Успешно: Melody перезапущена"));
+                }))));
+        body.addView(ui.gap(28));
+        body.addView(ui.title("Замена файла в Melody", 20));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption("Выберите .bin на вкладке «Звуки». Здесь можно заменить только уже скачанную тему. Перед первой заменой сохраняется .bak рядом с оригиналом."));
+        body.addView(ui.gap(12));
+        body.addView(idle(ui.button("Выбрать тему Melody и заменить .bin", false, v -> chooseRootTarget())));
+    }
+
+    private void toggle(String title, String description, String key, boolean defaultValue) {
+        Switch control = new Switch(this);
+        control.setText(title);
+        control.setTextSize(16);
+        control.setTextColor(Ui.TEXT);
+        control.setMinHeight(ui.dp(52));
+        control.setSwitchPadding(ui.dp(12));
+        control.setChecked(prefs.getBoolean(key, defaultValue));
+        control.setOnCheckedChangeListener((button, checked) -> prefs.edit().putBoolean(key, checked).apply());
+        body.addView(idle(control));
+        body.addView(ui.caption(description));
+        body.addView(ui.gap(16));
+    }
+
+    private void help() {
+        body.addView(ui.title("Перед установкой", 28));
+        body.addView(ui.gap(12));
+        body.addView(ui.text("1. Спарьте наушники в настройках Android.\n\n2. Выберите совместимый .bin и нужное устройство.\n\n3. Проверьте профиль и подтвердите установку. Не отключайте Bluetooth до ответа наушников.", 16, Ui.TEXT));
+        body.addView(ui.gap(24));
+        body.addView(ui.title("Совместимость", 20));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption("Подтверждённая модель: OnePlus Buds 4. Для других OnePlus/OPlus есть пользовательский профиль: UUID, channel, deviceType, id и размеры пакетов. Это не гарантия поддержки, чужой .bin использовать нельзя."));
+        body.addView(ui.gap(20));
+        body.addView(ui.title("Если нет ответа", 20));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption("Закройте Melody/HeyMelody и отключите второй телефон с multipoint. Проверьте заряд и профиль. Автоматического перебора RFCOMM channels нет. Повторная установка начинается только после нового подтверждения."));
+        body.addView(ui.gap(20));
+        body.addView(ui.title("Где заводские звуки?", 20));
+        body.addView(ui.gap(8));
+        body.addView(ui.caption("Папка melody-model-dress хранит скачанные темы. Приложение не умеет читать заводские звуки из памяти наушников и не обещает восстановить их произвольным .bin."));
+        body.addView(ui.gap(20));
+        body.addView(ui.button("Инструкция и исходный код", false, v -> openUrl(REPO)));
+        body.addView(ui.gap(12));
+        body.addView(ui.button("Сообщить о проблеме", false, v -> openUrl(REPO + "/issues/new/choose")));
+        body.addView(ui.gap(12));
+        body.addView(ui.button("Настройки Bluetooth", false,
+                v -> openIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))));
+    }
+
+    private void pickBin() {
+        if (busy()) return;
+        openIntentForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_BIN);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_BIN || result != RESULT_OK || data == null || data.getData() == null || busy()) return;
         Uri uri = data.getData();
-        String name = displayName(uri);
-        if (name == null || !name.toLowerCase().endsWith(".bin")) {
-            Toast.makeText(this, "Выбери файл .bin", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        try {
-            File local = copyPickedFile(uri, requestCode == PICK_DIRECT_BIN ? "direct_theme.bin" : "selected_theme.bin");
-            if (requestCode == PICK_DIRECT_BIN) {
-                chooseDeviceAndInstall(local);
-            } else {
-                installIntoMelodyWithRoot(local);
+        background("Чтение и проверка .bin", () -> {
+            String name = displayName(uri);
+            byte[] bytes;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Не удалось открыть выбранный файл");
+                bytes = ToneContainer.readLimited(in);
             }
-        } catch (Throwable t) {
-            status("Ошибка .bin: " + t.getMessage());
-        }
+            ToneContainer loaded = ToneContainer.parse(bytes);
+            File temp = new File(getFilesDir(), TransferService.TONE_FILE + ".new");
+            try {
+                try (FileOutputStream out = new FileOutputStream(temp)) { out.write(bytes); }
+                Files.move(temp.toPath(), new File(getFilesDir(), TransferService.TONE_FILE).toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } finally { Files.deleteIfExists(temp.toPath()); }
+            prefs.edit().putString("tone_name", name).apply();
+            post(() -> { tone = loaded; showMessage("Контейнер проверен: PROMPT_CRC совпадает"); });
+        });
     }
 
-    private File copyPickedFile(Uri uri, String fileName) throws IOException {
-        File local = new File(getFilesDir(), fileName);
-        try (InputStream in = getContentResolver().openInputStream(uri); FileOutputStream out = new FileOutputStream(local)) {
-            if (in == null) {
-                throw new IOException("не удалось открыть файл");
-            }
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-        }
-        return local;
-    }
-
-    private void installIntoMelodyWithRoot(File local) {
-        String source = quote(local.getAbsolutePath());
-        String target = quote(Prefs.TARGET_DRESS);
-        String command = "owner=$(stat -c '%u:%g' /data/user_de/0/com.oplus.melody/files/melody-model-dress/tone_065414 2>/dev/null || echo 0:0); "
-                + "cp " + source + " " + target + " && chown $owner " + target + " && chmod 660 " + target;
-        runSu(command);
-    }
-
-    private void chooseDeviceAndInstall(File bin) {
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter == null) {
-            status("Bluetooth недоступен");
-            return;
-        }
-        if (!adapter.isEnabled()) {
-            status("Включи Bluetooth");
-            return;
-        }
+    private void chooseDevice() {
+        if (busy()) return;
         if (!hasBluetoothPermission()) {
-            requestBluetoothPermissionIfNeeded();
-            status("Нет разрешения Bluetooth");
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, BLUETOOTH_PERMISSION);
             return;
-        }
-
-        List<BluetoothDevice> devices = pairedToneDevices(adapter);
-        if (devices.isEmpty()) {
-            status("Нет спаренных OnePlus/OPlus Buds");
-            return;
-        }
-
-        String[] labels = new String[devices.size()];
-        for (int i = 0; i < devices.size(); i++) {
-            BluetoothDevice device = devices.get(i);
-            labels[i] = safeDeviceName(device) + "\n" + device.getAddress();
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Выбери наушники")
-                .setItems(labels, (dialog, which) -> installDirect(bin, devices.get(which)))
-                .show();
-    }
-
-    private List<BluetoothDevice> pairedToneDevices(BluetoothAdapter adapter) {
-        List<BluetoothDevice> result = new ArrayList<>();
-        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-        for (BluetoothDevice device : bonded) {
-            String name = safeDeviceName(device).toLowerCase();
-            if (name.contains("buds") || name.contains("oneplus") || name.contains("oppo") || name.contains("oplus")) {
-                result.add(device);
-            }
-        }
-        if (result.isEmpty()) {
-            result.addAll(bonded);
-        }
-        return result;
-    }
-
-    private void installDirect(File bin, BluetoothDevice device) {
-        status("Подключаюсь к " + safeDeviceName(device));
-        new Thread(() -> {
-            try {
-                byte[] tone = readAll(bin);
-                List<Packet> packets = buildPackets(tone);
-                Packet apply = buildApplyPacket(tone, (packets.get(packets.size() - 1).seq + 1) & 0xff);
-                try (BluetoothSocket socket = connectToneSocket(device)) {
-                    socket.getInputStream().skip(socket.getInputStream().available());
-                    for (int i = 0; i < packets.size(); i++) {
-                        sendPacket(socket, packets.get(i), i + 1, packets.size());
-                    }
-                    postStatus("Применяю набор");
-                    sendPacket(socket, apply, packets.size() + 1, packets.size() + 1);
-                }
-                postStatus("Успешно установлено без root");
-            } catch (Throwable t) {
-                postStatus("Ошибка установки: " + t.getMessage());
-            }
-        }, "ToneInstaller").start();
-    }
-
-    private BluetoothSocket connectToneSocket(BluetoothDevice device) throws Exception {
-        Exception last = null;
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter != null && adapter.isDiscovering()) {
-            adapter.cancelDiscovery();
         }
         try {
-            for (int channel : CHANNELS) {
-                try {
-                    postStatus("Пробую RFCOMM channel " + channel);
-                    Method method = device.getClass().getMethod("createRfcommSocket", int.class);
-                    BluetoothSocket socket = (BluetoothSocket) method.invoke(device, channel);
-                    socket.connect();
-                    postStatus("Подключено: channel " + channel);
-                    return socket;
-                } catch (Exception e) {
-                    last = e;
-                }
+            BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                showMessage("Включите Bluetooth и спарьте наушники в настройках Android"); return;
             }
+            List<BluetoothDevice> devices = new ArrayList<>(adapter.getBondedDevices());
+            devices.sort(Comparator.comparing(this::deviceLabel));
+            if (devices.isEmpty()) { showMessage("Нет спаренных устройств. Добавьте наушники в настройках Bluetooth"); return; }
+            String[] names = new String[devices.size()];
+            for (int i = 0; i < names.length; i++) names[i] = deviceLabel(devices.get(i)) + "\n" + devices.get(i).getAddress();
+            new AlertDialog.Builder(this).setTitle("Спаренные устройства").setItems(names, (dialog, index) -> {
+                address = devices.get(index).getAddress();
+                deviceName = deviceLabel(devices.get(index));
+                prefs.edit().putString("address", address).putString("device_name", deviceName).apply();
+                showMessage("Выбраны: " + deviceName);
+            }).setNegativeButton("Отмена", null).setNeutralButton("Настройки", (d, w) ->
+                    openIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))).show();
+        } catch (SecurityException e) { showMessage("Нет разрешения «Устройства поблизости»"); }
+    }
 
-            postStatus("Пробую UUID socket");
-            BluetoothSocket socket = device.createRfcommSocketToServiceRecord(TONE_UUID);
-            socket.connect();
-            postStatus("Подключено: UUID");
-            return socket;
-        } catch (Exception e) {
-            last = e;
-        }
-        for (int channel : CHANNELS) {
+    private String deviceLabel(BluetoothDevice device) {
+        try {
+            String name = device.getName();
+            return name == null || name.trim().isEmpty() ? device.getAddress() : name;
+        } catch (SecurityException e) { return device.getAddress(); }
+    }
+
+    private void chooseProfile() {
+        if (busy()) return;
+        new AlertDialog.Builder(this).setTitle("Профиль tone-протокола")
+                .setItems(new String[]{"OnePlus Buds 4 (протокол v1.1.0)", "Свой профиль (экспериментально)"}, (d, which) -> {
+                    if (which == 0) { profile = TransferProfile.buds4(); saveProfile(); render(); }
+                    else editProfile();
+                }).setNegativeButton("Отмена", null).show();
+    }
+
+    private void editProfile() {
+        TransferProfile initial = profile.experimental ? profile : TransferProfile.customDefault();
+        LinearLayout form = ui.column();
+        form.setPadding(ui.dp(24), ui.dp(12), ui.dp(24), ui.dp(8));
+        form.addView(ui.caption("Только для совместимого OPlus tone-сервиса. Параметры не определяются по Bluetooth-имени."));
+        TextView error = ui.caption("");
+        error.setVisibility(View.GONE);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(error);
+        EditText uuid = field(form, "RFCOMM UUID", initial.uuid.toString(), false);
+        EditText channel = field(form, "Channel (0 = UUID / SDP)", "" + initial.channel, true);
+        EditText type = field(form, "deviceType", "" + initial.deviceType, true);
+        EditText id = field(form, "id набора (auto = из .bin)", initial.themeId == -1 ? "auto" : "" + initial.themeId, false);
+        EditText chunk = field(form, "Chunk, bytes", "" + initial.chunkSize, true);
+        EditText block = field(form, "Block, bytes", "" + initial.blockSize, true);
+        EditText frame = field(form, "OPOv1 frame, bytes", "" + initial.frameSize, true);
+        ScrollView scroll = new ScrollView(this); scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Свой профиль").setView(scroll)
+                .setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
-                Method method = device.getClass().getMethod("createRfcommSocket", int.class);
-                BluetoothSocket socket = (BluetoothSocket) method.invoke(device, channel);
-                socket.connect();
-                return socket;
-            } catch (Exception e) {
-                last = e;
+                String theme = id.getText().toString().trim();
+                profile = new TransferProfile(true, Integer.parseInt(type.getText().toString()),
+                        uuid.getText().toString().trim(), Integer.parseInt(channel.getText().toString()),
+                        theme.equalsIgnoreCase("auto") ? -1 : Long.parseLong(theme),
+                        Integer.parseInt(chunk.getText().toString()), Integer.parseInt(block.getText().toString()),
+                        Integer.parseInt(frame.getText().toString()));
+                saveProfile(); dialog.dismiss(); render();
+            } catch (IllegalArgumentException e) {
+                error.setText("Ошибка профиля: " + e.getMessage());
+                error.setVisibility(View.VISIBLE);
+                scroll.smoothScrollTo(0, 0);
             }
-        }
-        throw last != null ? last : new IOException("не удалось открыть RFCOMM");
+        }));
+        dialog.show();
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
-    private void sendPacket(BluetoothSocket socket, Packet packet, int index, int total) throws IOException {
-        postStatus("Отправка " + index + "/" + total + " cmd=0x" + Integer.toHexString(packet.cmd));
-        OutputStream out = socket.getOutputStream();
-        for (byte[] frame : wrapOpov1(packet)) {
-            out.write(frame);
-            out.flush();
-        }
-        Response response = waitForCfm(socket, packet.cmd);
-        if (response.payload.length > 0 && response.payload[0] != 0) {
-            throw new IOException("cmd=0x" + Integer.toHexString(packet.cmd) + " status=0x" + Integer.toHexString(response.payload[0] & 0xff));
-        }
+    private EditText field(LinearLayout parent, String label, String value, boolean numeric) {
+        parent.addView(ui.gap(12));
+        TextView caption = ui.caption(label);
+        parent.addView(caption);
+        EditText field = new EditText(this);
+        field.setId(View.generateViewId()); caption.setLabelFor(field.getId());
+        field.setText(value); field.setTextSize(15); field.setTextColor(Ui.TEXT);
+        field.setMinHeight(ui.dp(48));
+        field.setInputType(numeric ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setSingleLine(true);
+        parent.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        return field;
     }
 
-    private Response waitForCfm(BluetoothSocket socket, int requestCmd) throws IOException {
-        int expected = requestCmd | 0x8000;
-        long deadline = System.currentTimeMillis() + 8000;
-        InputStream in = socket.getInputStream();
-        while (System.currentTimeMillis() < deadline) {
-            int available = in.available();
-            if (available <= 0) {
-                try {
-                    Thread.sleep(20);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("ожидание прервано", e);
-                }
-                continue;
-            }
-            byte[] buffer = new byte[Math.min(4096, available)];
-            int read = in.read(buffer);
-            for (byte[] payload : splitOpov1(Arrays.copyOf(buffer, read))) {
-                Response response = parsePacket(payload);
-                if (response != null && response.cmd == expected) {
-                    return response;
-                }
-            }
-        }
-        throw new IOException("нет ответа 0x" + Integer.toHexString(expected));
+    private void confirmInstall() {
+        if (busy() || tone == null || address == null || service == null) return;
+        if (!hasBluetoothPermission()) { chooseDevice(); return; }
+        String note = profile.experimental ? "Экспериментальный профиль. Эта модель не подтверждена аппаратным тестом. "
+                : "Профиль OnePlus Buds 4. ";
+        new AlertDialog.Builder(this).setTitle("Установить звуковой набор?")
+                .setMessage(deviceName + "\n" + prefs.getString("tone_name", "Набор .bin") + "\n\nid = "
+                        + (profile.themeId == -1 ? tone.themeId : profile.themeId) + "\n\n" + note
+                        + "Набор должен быть для вашей модели. Закройте Melody и не отключайте наушники до завершения.")
+                .setNegativeButton("Отмена", null).setPositiveButton("Установить", (d, w) -> {
+                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
+                    else startTransfer();
+                }).show();
     }
 
-    private List<Packet> buildPackets(byte[] tone) {
-        List<Packet> packets = new ArrayList<>();
-        int seq = 0x4d;
-        byte[] token = new byte[4];
-        new SecureRandom().nextBytes(token);
-        packets.add(new Packet(CMD_SYNC, seq++, concat(token, new byte[]{4})));
-        packets.add(new Packet(CMD_START, seq++, leBytes(4, 0, tone.length)));
-        for (int blockOffset = 0; blockOffset < tone.length; blockOffset += BLOCK_SIZE) {
-            int blockEnd = Math.min(tone.length, blockOffset + BLOCK_SIZE);
-            CRC32 crc = new CRC32();
-            for (int offset = blockOffset; offset < blockEnd; offset += CHUNK_SIZE) {
-                int len = Math.min(CHUNK_SIZE, blockEnd - offset);
-                crc.update(tone, offset, len);
-                packets.add(new Packet(CMD_DATA, seq++, concat(leInt(offset), Arrays.copyOfRange(tone, offset, offset + len))));
-            }
-            packets.add(new Packet(CMD_BLOCK_VERIFY, seq++, concat(leInt(blockOffset), leInt((int) crc.getValue()))));
-        }
-        packets.add(new Packet(CMD_VALIDATION_DONE, seq++, new byte[0]));
-        packets.add(new Packet(CMD_COMMIT, seq++, new byte[0]));
-        return packets;
+    private void startTransfer() {
+        if (busy() || tone == null || address == null || service == null || !hasBluetoothPermission()) return;
+        try {
+            startForegroundService(TransferService.request(this, address, profile, tone.sha256));
+            message = "Запуск передачи";
+        } catch (RuntimeException e) { showMessage("Не удалось начать передачу: " + e.getMessage()); }
     }
 
-    private Packet buildApplyPacket(byte[] tone, int seq) {
-        CRC32 crc = new CRC32();
-        crc.update(tone);
-        byte[] name = "1".getBytes();
-        return new Packet(CMD_SET_TONE, seq, concat(leInt(1011), leInt(tone.length), leInt((int) crc.getValue()), name));
-    }
-
-    private List<byte[]> wrapOpov1(Packet packet) {
-        byte[] data = packet.encoded();
-        List<byte[]> frames = new ArrayList<>();
-        int pos = 0;
-        int left = data.length;
-        int frameIndex = 0;
-        while (left > 0) {
-            int lenSize = FRAME_SIZE > 129 && (frameIndex != 0 ? left > 124 : left > 125) ? 2 : 1;
-            int payloadAndFsnSize = FRAME_SIZE - lenSize - 3;
-            int control;
-            int curSize;
-            if (frameIndex == 0) {
-                if (left <= payloadAndFsnSize) {
-                    control = 0;
-                    curSize = left;
-                } else {
-                    control = 1;
-                    curSize = FRAME_SIZE - lenSize - 4;
-                }
-            } else {
-                int limit = FRAME_SIZE - lenSize - 4;
-                if (left <= limit) {
-                    control = 3;
-                    curSize = left;
-                } else {
-                    control = 2;
-                    curSize = limit;
-                }
-            }
-            int framePayloadLen = curSize + (control != 0 ? 3 : 2);
-            ByteArrayOutputStream frame = new ByteArrayOutputStream();
-            frame.write(0xaa);
-            writeVarint(frame, framePayloadLen);
-            frame.write(control);
-            frame.write(0);
-            if (control != 0) {
-                frame.write(frameIndex & 0xff);
-            }
-            frame.write(data, pos, curSize);
-            frames.add(frame.toByteArray());
-            pos += curSize;
-            left -= curSize;
-            frameIndex++;
-        }
-        return frames;
-    }
-
-    private List<byte[]> splitOpov1(byte[] data) {
-        List<byte[]> payloads = new ArrayList<>();
-        int pos = 0;
-        while (pos < data.length) {
-            if ((data[pos] & 0xff) != 0xaa) {
-                pos++;
-                continue;
-            }
-            Varint length = readVarint(data, pos + 1);
-            int headerLen = 1 + length.size;
-            int end = pos + headerLen + length.value;
-            if (end > data.length) {
-                break;
-            }
-            int control = data[pos + headerLen] & 0x03;
-            int payloadOffset = pos + headerLen + 2 + (control != 0 ? 1 : 0);
-            payloads.add(Arrays.copyOfRange(data, payloadOffset, end));
-            pos = end;
-        }
-        return payloads;
-    }
-
-    private Response parsePacket(byte[] data) {
-        if (data.length < 5) {
-            return null;
-        }
-        int cmd = (data[0] & 0xff) | ((data[1] & 0xff) << 8);
-        int seq = data[2] & 0xff;
-        int len = (data[3] & 0xff) | ((data[4] & 0xff) << 8);
-        return new Response(cmd, seq, Arrays.copyOfRange(data, 5, 5 + Math.min(len, data.length - 5)));
-    }
-
-    private static void writeVarint(ByteArrayOutputStream out, int value) {
-        while (true) {
-            int b = value & 0x7f;
-            value >>>= 7;
-            if (value == 0) {
-                out.write(b);
-                return;
-            }
-            out.write(b | 0x80);
-        }
-    }
-
-    private static Varint readVarint(byte[] data, int pos) {
-        int value = 0;
-        int shift = 0;
-        int count = 0;
-        while (pos + count < data.length) {
-            int b = data[pos + count] & 0xff;
-            value |= (b & 0x7f) << shift;
-            count++;
-            if ((b & 0x80) == 0) {
-                return new Varint(value, count);
-            }
-            shift += 7;
-        }
-        return new Varint(0, 0);
-    }
-
-    private static byte[] readAll(File file) throws IOException {
-        try (InputStream in = new java.io.FileInputStream(file); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            return out.toByteArray();
-        }
-    }
-
-    private static byte[] leBytes(int deviceType, int startArg, int size) {
-        return new byte[]{(byte) deviceType, (byte) startArg, (byte) size, (byte) (size >> 8), (byte) (size >> 16), (byte) (size >> 24)};
-    }
-
-    private static byte[] leInt(int value) {
-        return new byte[]{(byte) value, (byte) (value >> 8), (byte) (value >> 16), (byte) (value >> 24)};
-    }
-
-    private static byte[] concat(byte[]... arrays) {
-        int size = 0;
-        for (byte[] array : arrays) {
-            size += array.length;
-        }
-        byte[] out = new byte[size];
-        int offset = 0;
-        for (byte[] array : arrays) {
-            System.arraycopy(array, 0, out, offset, array.length);
-            offset += array.length;
-        }
-        return out;
-    }
-
-    private void requestBluetoothPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQUEST_BLUETOOTH);
-        }
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == BLUETOOTH_PERMISSION) {
+            if (hasBluetoothPermission()) chooseDevice();
+            else showMessage("Разрешите «Устройства поблизости» в настройках приложения");
+        } else if (request == NOTIFICATION_PERMISSION) startTransfer();
     }
 
     private boolean hasBluetoothPermission() {
         return Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private static String safeDeviceName(BluetoothDevice device) {
-        String name = device.getName();
-        return name != null && name.length() > 0 ? name : "Bluetooth device";
+    private void chooseRootTarget() {
+        if (busy()) return;
+        if (tone == null) { showMessage("Сначала выберите .bin на вкладке «Звуки»"); return; }
+        background("Поиск скачанных тем Melody через root", () -> {
+            List<String> paths = RootOperations.targets();
+            post(() -> {
+                if (paths.isEmpty()) { showMessage("Темы не найдены. Скачайте совместимую тему в Melody"); return; }
+                new AlertDialog.Builder(this).setTitle("Заменить скачанную тему")
+                        .setItems(paths.toArray(new String[0]), (dialog, index) ->
+                                new AlertDialog.Builder(this).setTitle("Заменить файл?")
+                                        .setMessage(paths.get(index) + "\n\nЕсли тема заменялась в v1.1.0, сначала заново скачайте оригинал в Melody. Не принимайте изменённый файл за исходник. Новая резервная копия останется рядом с суффиксом .melodytweaks.bak.")
+                                        .setNegativeButton("Отмена", null).setPositiveButton("Заменить", (d, w) ->
+                                                background("Замена .bin в Melody", () -> {
+                                                    RootOperations.install(new File(getFilesDir(), TransferService.TONE_FILE), paths.get(index), tone.sha256);
+                                                    post(() -> showMessage("Успешно: файл заменён и проверен. Примените тему в Melody"));
+                                                })).show()).setNegativeButton("Отмена", null).show();
+            });
+        });
     }
 
-    private void runSu(String command) {
+    private TransferProfile loadProfile() {
         try {
-            Process process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
-            int exit = process.waitFor();
-            status(exit == 0 || exit == 1 ? "Успешно" : "su вернул код " + exit);
-        } catch (Throwable t) {
-            status("Ошибка su: " + t.getMessage());
-        }
+            if (!prefs.getBoolean("custom_profile", false)) return TransferProfile.buds4();
+            return new TransferProfile(true, prefs.getInt("deviceType", 4), prefs.getString("uuid", TransferProfile.OPLUS_UUID),
+                    prefs.getInt("channel", 0), prefs.getLong("themeId", -1), prefs.getInt("chunk", 4560),
+                    prefs.getInt("block", 36480), prefs.getInt("frame", 660));
+        } catch (IllegalArgumentException e) { return TransferProfile.buds4(); }
     }
 
+    private void saveProfile() {
+        prefs.edit().putBoolean("custom_profile", profile.experimental).putInt("deviceType", profile.deviceType)
+                .putString("uuid", profile.uuid.toString()).putInt("channel", profile.channel).putLong("themeId", profile.themeId)
+                .putInt("chunk", profile.chunkSize).putInt("block", profile.blockSize).putInt("frame", profile.frameSize).apply();
+    }
+
+    private boolean busy() { return working || (service != null && service.state().busy); }
+    private View idle(View view) { idleControls.add(view); return view; }
+
+    private void refresh() {
+        if (body == null || isDestroyed()) return;
+        boolean running = service != null && service.state().busy;
+        for (View view : idleControls) view.setEnabled(!busy());
+        if (fileInfo != null) fileInfo.setText(tone == null
+                ? "Файл не выбран. Подойдёт Melody tone-контейнер с корректным PROMPT_CRC."
+                : prefs.getString("tone_name", "Набор .bin") + "\n" + String.format(Locale.ROOT, "%.1f KiB · %d слотов · id %d",
+                tone.data.length / 1024.0, tone.slotCount, tone.themeId) + "\nPROMPT_CRC проверен");
+        if (deviceInfo != null) deviceInfo.setText(address == null ? "Устройство не выбрано" : deviceName + "\n" + address);
+        if (install != null) install.setEnabled(!busy() && tone != null && address != null && service != null);
+        if (progress != null) { progress.setVisibility(running ? View.VISIBLE : View.GONE); progress.setProgress(running ? service.state().percent : 0); }
+        if (cancel != null) { cancel.setVisibility(running ? View.VISIBLE : View.GONE); cancel.setEnabled(running); }
+        if (status != null) status.setText(message);
+    }
+
+    private interface Work { void run() throws Exception; }
+    private void background(String label, Work work) {
+        if (busy()) return;
+        working = true; showMessage(label);
+        io.execute(() -> {
+            try { work.run(); }
+            catch (Exception e) { post(() -> showMessage("Ошибка: " + e.getMessage())); }
+            finally { post(() -> { working = false; refresh(); }); }
+        });
+    }
+
+    private void post(Runnable task) { runOnUiThread(() -> { if (!isDestroyed()) task.run(); }); }
+    private void showMessage(String value) { message = value; refresh(); }
+    private void openUrl(String url) { openIntent(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+    private void openIntent(Intent intent) {
+        try { startActivity(intent); }
+        catch (RuntimeException e) { showMessage("Не найдено приложение для этого действия"); }
+    }
+    private void openIntentForResult(Intent intent, int request) {
+        try { startActivityForResult(intent, request); }
+        catch (RuntimeException e) { showMessage("Не найден системный выбор файлов"); }
+    }
     private String displayName(Uri uri) {
-        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (index >= 0) {
-                    return cursor.getString(index);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        String path = uri.getPath();
-        int slash = path != null ? path.lastIndexOf('/') : -1;
-        return slash >= 0 ? path.substring(slash + 1) : path;
-    }
-
-    private void ensureDefaults() {
-        if (!preferences.contains(Prefs.KEY_DRESS_SHA)) {
-            preferences.edit().putBoolean(Prefs.KEY_DRESS_SHA, true).putBoolean(Prefs.KEY_BATTERY_MEMORY, true).putBoolean(Prefs.KEY_FIND_DEVICE, true).commit();
-        }
-        syncSettingsToSystem();
-    }
-
-    private void syncSettingsToSystem() {
-        try {
-            File local = new File(getFilesDir(), "melodytweaks.properties");
-            try (FileOutputStream out = new FileOutputStream(local)) {
-                String text = Prefs.KEY_DRESS_SHA + "=" + preferences.getBoolean(Prefs.KEY_DRESS_SHA, true) + "\n"
-                        + Prefs.KEY_BATTERY_MEMORY + "=" + preferences.getBoolean(Prefs.KEY_BATTERY_MEMORY, true) + "\n"
-                        + Prefs.KEY_FIND_DEVICE + "=" + preferences.getBoolean(Prefs.KEY_FIND_DEVICE, true) + "\n";
-                out.write(text.getBytes("UTF-8"));
-            }
-            runSuQuiet("cp " + quote(local.getAbsolutePath()) + " " + quote(Prefs.SETTINGS_FILE) + " && chmod 644 " + quote(Prefs.SETTINGS_FILE));
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void runSuQuiet(String command) {
-        try {
-            new ProcessBuilder("su", "-c", command).start().waitFor();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void postStatus(String text) {
-        runOnUiThread(() -> status.setText(text));
-    }
-
-    private void status(String text) {
-        status.setText(text);
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
-    }
-
-    private static String quote(String value) {
-        return "'" + value.replace("'", "'\\''") + "'";
-    }
-
-    private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
-    }
-
-    private static final class Packet {
-        final int cmd;
-        final int seq;
-        final byte[] payload;
-
-        Packet(int cmd, int seq, byte[] payload) {
-            this.cmd = cmd;
-            this.seq = seq & 0xff;
-            this.payload = payload;
-        }
-
-        byte[] encoded() {
-            return concat(new byte[]{(byte) cmd, (byte) (cmd >> 8), (byte) seq, (byte) payload.length, (byte) (payload.length >> 8)}, payload);
-        }
-    }
-
-    private static final class Response {
-        final int cmd;
-        final int seq;
-        final byte[] payload;
-
-        Response(int cmd, int seq, byte[] payload) {
-            this.cmd = cmd;
-            this.seq = seq;
-            this.payload = payload;
-        }
-    }
-
-    private static final class Varint {
-        final int value;
-        final int size;
-
-        Varint(int value, int size) {
-            this.value = value;
-            this.size = size;
-        }
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) { String name = cursor.getString(0); if (name != null) return name; }
+        } catch (RuntimeException ignored) { }
+        String last = uri.getLastPathSegment();
+        return last == null ? "Набор .bin" : last;
     }
 }

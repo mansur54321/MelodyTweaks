@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400">
+  <rect width="1280" height="400" rx="24" fill="#1e1e2e"/>
+  <rect x="64" y="96" width="208" height="208" rx="46" fill="#181825"/>
+  <path d="M124 223V179L146 203L168 169L190 203L212 179V223" fill="none" stroke="#b4befe" stroke-width="14" stroke-linecap="square" stroke-linejoin="miter"/>
+  <text x="328" y="165" font-family="DejaVu Sans, sans-serif" font-weight="700" font-size="60" fill="#cdd6f4">Melody Tweaks</text>
+  <text x="332" y="224" font-family="DejaVu Sans, sans-serif" font-size="28" fill="#bac2de">Свои звуки в ваших наушниках.</text>
+  <text x="332" y="280" font-family="DejaVu Sans, sans-serif" font-size="22" fill="#a6adc8">Android · OPlus tone protocol · LSPosed</text>
+</svg>

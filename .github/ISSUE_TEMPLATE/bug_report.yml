@@ -1,0 +1,26 @@
+name: Ошибка или совместимость наушников
+description: Ошибка приложения, протокола или тест другой модели
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Модель наушников и версия их firmware
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Версии Android, Melody Tweaks и Melody/HeyMelody
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Действия и ожидаемый результат
+    validations:
+      required: true
+  - type: textarea
+    id: profile
+    attributes:
+      label: Профиль и текст ошибки
+      description: UUID, channel, deviceType и id набора. Полный Bluetooth MAC и личные координаты публиковать не нужно.

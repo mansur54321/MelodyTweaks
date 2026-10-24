@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import argparse
 import binascii
-import os
 import struct
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List
+from oneplus_buds_bin_tool import MAX_SIZE, parse_container, read_limited, validate_audio
 
 
 CMD_SYNC = 0x300
@@ -48,7 +48,18 @@ class Packet:
         return (self.cmd & 0x7FFF) | ((self.seq & 0xFF) << 16)
 
     def encode(self) -> bytes:
+        if not 0 <= self.cmd <= 65535 or not 0 <= self.seq <= 255 or len(self.payload) > 65535:
+            raise ValueError("Packet выходит за пределы wire format")
         return struct.pack("<HBH", self.cmd, self.seq & 0xFF, len(self.payload)) + self.payload
+
+    @classmethod
+    def decode(cls, data):
+        if len(data) < 5:
+            raise ValueError("Неполный header packet")
+        cmd, seq, length = struct.unpack_from("<HBH", data)
+        if len(data) != length + 5:
+            raise ValueError("Длина packet не совпадает с header")
+        return cls(cmd, seq, data[5:])
 
 
 def hex_prefix(data: bytes, n: int = 24) -> str:
@@ -57,6 +68,8 @@ def hex_prefix(data: bytes, n: int = 24) -> str:
 
 
 def encode_varint(value: int) -> bytes:
+    if not 0 <= value <= 65543:
+        raise ValueError("Varint выходит за допустимые пределы")
     out = bytearray()
     while True:
         b = value & 0x7F
@@ -69,47 +82,25 @@ def encode_varint(value: int) -> bytes:
 
 
 def wrap_opov1(packet: Packet, frame_size: int = DEFAULT_FRAME_SIZE) -> List[bytes]:
+    if not 16 <= frame_size <= 4096:
+        raise ValueError("Frame: 16..4096 bytes")
     data = packet.encode()
     frames: List[bytes] = []
-    frame_index = 0
     pos = 0
-    left = len(data)
-
-    while left > 0:
-        length_size = 2 if frame_size > 129 and (left > (124 if frame_index else 125)) else 1
-        payload_and_fsn_size = frame_size - length_size - 3
-
-        if frame_index == 0:
-            if left <= payload_and_fsn_size:
-                control = 0
-                cur_size = left
-            else:
-                control = 1
-                cur_size = frame_size - length_size - 4
-        else:
-            cur_limit = frame_size - length_size - 4
-            if left <= cur_limit:
-                control = 3
-                cur_size = left
-            else:
-                control = 2
-                cur_size = cur_limit
-
-        frame_payload_len = cur_size + (3 if control else 2)
-        frame = bytearray()
-        frame.append(0xAA)
-        frame.extend(encode_varint(frame_payload_len))
-        frame.append(control)
-        frame.append(0)
-        if control:
-            frame.append(frame_index & 0xFF)
-        frame.extend(data[pos : pos + cur_size])
-
-        frames.append(bytes(frame))
-        pos += cur_size
-        left -= cur_size
-        frame_index += 1
-
+    fragmented = 1 + len(encode_varint(len(data) + 2)) + 2 + len(data) > frame_size
+    while pos < len(data):
+        overhead = 3 if fragmented else 2
+        size = min(len(data) - pos, frame_size - overhead - 2)
+        while 1 + len(encode_varint(size + overhead)) + overhead + size > frame_size:
+            size -= 1
+        if len(frames) >= 256:
+            raise ValueError("Больше 256 fragments: увеличьте frame или уменьшите chunk")
+        control = 0 if not fragmented else 1 if pos == 0 else 3 if pos + size == len(data) else 2
+        frame = b"\xaa" + encode_varint(size + overhead) + bytes([control, 0])
+        if fragmented:
+            frame += bytes([len(frames)])
+        frames.append(frame + data[pos:pos + size])
+        pos += size
     return frames
 
 
@@ -124,6 +115,14 @@ def build_packets(
 ) -> List[Packet]:
     if len(sync_token) != 4:
         raise ValueError("sync token must be exactly 4 bytes")
+    if not 0 <= device_type <= 255 or not 0 <= seq_start <= 255:
+        raise ValueError("deviceType и seq: 0..255")
+    if not 1 <= chunk_size <= 65531 or not 1 <= block_size <= MAX_SIZE:
+        raise ValueError("Chunk: 1..65531, block: 1..8 MiB")
+    if not 1 <= len(tone) <= MAX_SIZE:
+        raise ValueError("Пустой или слишком большой набор")
+    if len(tone) // min(chunk_size, block_size) > 65536:
+        raise ValueError("Слишком много packets, увеличьте chunk/block")
 
     packets: List[Packet] = []
     seq = seq_start & 0xFF
@@ -161,6 +160,69 @@ def parse_hex4(value: str) -> bytes:
     return raw
 
 
+class StreamDecoder:
+    """Один экземпляр на RFCOMM stream, включая несколько ожиданий CFM."""
+    def __init__(self):
+        self.pending = bytearray()
+        self.fragments = None
+        self.next_fsn = 0
+
+    def feed(self, data):
+        self.pending.extend(data)
+        if len(self.pending) > 131080:
+            raise ValueError("Переполнен входной buffer")
+        result = []
+        pos = 0
+        while pos < len(self.pending):
+            if self.pending[pos] != 0xAA:
+                pos += 1
+                continue
+            value, count, complete = 0, 0, False
+            while count < 3 and pos + 1 + count < len(self.pending):
+                byte = self.pending[pos + 1 + count]
+                value |= (byte & 127) << (7 * count)
+                count += 1
+                if not byte & 128:
+                    complete = True
+                    break
+            if not complete:
+                if count == 3:
+                    raise ValueError("Некорректный OPOv1 varint")
+                break
+            if not 2 <= value <= 65543:
+                raise ValueError("Некорректная длина OPOv1 frame")
+            body, end = pos + 1 + count, pos + 1 + count + value
+            if end > len(self.pending):
+                break
+            control = self.pending[body] & 3
+            skip = 3 if control else 2
+            if value < skip:
+                raise ValueError("Неполный OPOv1 header")
+            if self.pending[body + 1] == 0:
+                payload = self.pending[body + skip:end]
+                if control == 0:
+                    self.fragments = None
+                    result.append(Packet.decode(bytes(payload)))
+                elif control == 1:
+                    if self.pending[body + 2] != 0:
+                        raise ValueError("Первый FSN должен быть 0")
+                    self.fragments = bytearray(payload)
+                    self.next_fsn = 1
+                else:
+                    if self.fragments is None or self.pending[body + 2] != self.next_fsn:
+                        raise ValueError("Пропущен OPOv1 fragment")
+                    self.next_fsn = (self.next_fsn + 1) & 255
+                    self.fragments.extend(payload)
+                    if len(self.fragments) > 65540:
+                        raise ValueError("Слишком большой packet")
+                    if control == 3:
+                        result.append(Packet.decode(bytes(self.fragments)))
+                        self.fragments = None
+            pos = end
+        del self.pending[:pos]
+        return result
+
+
 def iter_rows(packets: Iterable[Packet], frame_size: int) -> Iterable[str]:
     for packet in packets:
         frames = wrap_opov1(packet, frame_size)
@@ -188,7 +250,8 @@ def main() -> int:
     parser.add_argument("--quiet-frames", action="store_true", help="only print packet rows")
     args = parser.parse_args()
 
-    tone = args.bin.read_bytes()
+    tone = read_limited(args.bin)
+    validate_audio(tone, parse_container(tone))
     packets = build_packets(
         tone,
         device_type=args.device_type,

@@ -9,3 +9,6 @@ local.properties
 *.keystore
 *.jks
 captures/
+__pycache__/
+*.pyc
+icon-previews/
