@@ -8,7 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,10 +182,25 @@ class Transport(unittest.TestCase):
         with self.assertRaises(ConnectionError): uploader.wait_for_cfm(Socket([]), 0x300, 1, protocol.StreamDecoder())
 
     def test_sdp_resolves_before_native_socket(self):
-        fake = types.SimpleNamespace(find_service=lambda **kwargs: [{"port": 15, "protocol": "RFCOMM"}])
-        sock = types.SimpleNamespace(settimeout=lambda value: None, connect=lambda address: self.assertEqual(address[1], 15), close=lambda: None)
-        with patch.dict(sys.modules, bluetooth=fake), patch.object(uploader.socket, "socket", return_value=sock), contextlib.redirect_stdout(io.StringIO()):
-            self.assertIs(uploader.open_rfcomm_socket("00:11:22:33:44:55", uploader.DEFAULT_UUID, 0), sock)
+        for native in (True, False):
+            with self.subTest(native=native):
+                sock = Mock()
+                fake = types.SimpleNamespace(
+                    find_service=Mock(return_value=[{"port": 15, "protocol": "RFCOMM"}]),
+                    BluetoothSocket=Mock(return_value=sock), RFCOMM=1)
+                factory = Mock(return_value=sock)
+                sockets = types.SimpleNamespace(AF_BLUETOOTH=31, BTPROTO_RFCOMM=3,
+                                                SOCK_STREAM=1, socket=factory) if native else types.SimpleNamespace()
+                with patch.dict(sys.modules, bluetooth=fake), patch.object(uploader, "socket", sockets), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertIs(uploader.open_rfcomm_socket("00:11:22:33:44:55", uploader.DEFAULT_UUID, 0), sock)
+                fake.find_service.assert_called_once_with(uuid=uploader.DEFAULT_UUID, address="00:11:22:33:44:55")
+                sock.connect.assert_called_once_with(("00:11:22:33:44:55", 15))
+                if native:
+                    factory.assert_called_once_with(31, 1, 3)
+                    fake.BluetoothSocket.assert_not_called()
+                else:
+                    fake.BluetoothSocket.assert_called_once_with(1)
+                    factory.assert_not_called()
 
     def test_dry_run_no_bluetooth_and_auto_id(self):
         with patch.object(uploader, "open_rfcomm_socket", side_effect=AssertionError("No Bluetooth in dry run")), contextlib.redirect_stdout(io.StringIO()):
